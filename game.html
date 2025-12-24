@@ -1,0 +1,184 @@
+<!DOCTYPE html>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>AR Wall Projector - Quest 3</title>
+    <script src="https://aframe.io/releases/1.4.2/aframe.min.js"></script>
+    <style>
+      #ui-container {
+        position: fixed;
+        bottom: 20px;
+        left: 50%;
+        transform: translateX(-50%);
+        background: rgba(0, 0, 0, 0.9);
+        color: white;
+        padding: 20px;
+        border-radius: 15px;
+        font-family: sans-serif;
+        z-index: 1000;
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+        min-width: 320px;
+        box-shadow: 0 4px 15px rgba(0,0,0,0.5);
+      }
+      input[type="range"] { width: 100%; cursor: pointer; }
+      .label-row { display: flex; justify-content: space-between; align-items: center; margin-bottom: 5px; }
+      #upload-btn {
+        background: #00ff88;
+        color: black;
+        border: none;
+        padding: 12px;
+        border-radius: 8px;
+        cursor: pointer;
+        font-weight: bold;
+        text-transform: uppercase;
+      }
+      .hint { font-size: 11px; color: #aaa; line-height: 1.4; }
+    </style>
+  </head>
+  <body>
+    <!-- UI Layer -->
+    <div id="ui-container">
+      <div class="label-row">
+        <span>Прозрачность:</span>
+        <strong id="opacity-val">0.5</strong>
+      </div>
+      <input type="range" id="opacity-slider" min="0.05" max="1" step="0.01" value="0.5">
+      
+      <div class="label-row">
+        <span>Масштаб:</span>
+        <strong id="size-val">1.0</strong>
+      </div>
+      <input type="range" id="size-slider" min="0.1" max="10" step="0.1" value="1">
+
+      <button id="upload-btn" onclick="document.getElementById('file-input').click()">Выбрать изображение</button>
+      <input type="file" id="file-input" accept="image/*" style="display: none;">
+      
+      <div class="hint">
+        • Зажми <b>Grip</b> (боковой курок), чтобы переместить.<br>
+        • Используй <b>Стик</b> вверх/вниз для удаления/приближения во время захвата.
+      </div>
+    </div>
+
+    <!-- WebXR Scene -->
+    <a-scene 
+      webxr="optionalFeatures: hit-test, local-floor, layers; overlayElement: #ui-container"
+      renderer="colorManagement: true;"
+      background="transparent: true"
+      vr-mode-ui="enabled: true">
+      
+      <a-assets>
+        <img id="user-image" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=">
+      </a-assets>
+
+      <!-- Основной якорь (Anchor) в мировом пространстве -->
+      <a-entity id="image-anchor" position="0 1.5 -1.5">
+        <a-image 
+          id="projected-image"
+          src="#user-image" 
+          width="1" 
+          height="1" 
+          opacity="0.5"
+          transparent="true"
+          shader="flat"
+          side="double">
+        </a-image>
+      </a-entity>
+
+      <!-- Настройка камеры и рук -->
+      <a-entity id="rig" movement-controls="enabled: false">
+        <a-camera id="camera" look-controls="enabled: true" wasd-controls="enabled: false"></a-camera>
+        
+        <!-- Контроллеры -->
+        <a-entity id="leftHand" oculus-touch-controls="hand: left"></a-entity>
+        <a-entity id="rightHand" oculus-touch-controls="hand: right"></a-entity>
+      </a-entity>
+    </a-scene>
+
+    <script>
+      const image = document.querySelector('#projected-image');
+      const anchor = document.querySelector('#image-anchor');
+      const opacitySlider = document.querySelector('#opacity-slider');
+      const sizeSlider = document.querySelector('#size-slider');
+      const fileInput = document.querySelector('#file-input');
+
+      // Обновление UI
+      opacitySlider.addEventListener('input', (e) => {
+        const val = e.target.value;
+        image.setAttribute('opacity', val);
+        document.querySelector('#opacity-val').innerText = val;
+      });
+
+      sizeSlider.addEventListener('input', (e) => {
+        const val = e.target.value;
+        anchor.setAttribute('scale', `${val} ${val} ${val}`);
+        document.querySelector('#size-val').innerText = val;
+      });
+
+      // Загрузка фото
+      fileInput.addEventListener('change', function(e) {
+        if (this.files && this.files[0]) {
+          const reader = new FileReader();
+          reader.onload = function(event) {
+            image.setAttribute('src', event.target.result);
+            // Сброс пропорций под картинку
+            const imgObj = new Image();
+            imgObj.onload = () => {
+              const ratio = imgObj.width / imgObj.height;
+              image.setAttribute('width', ratio);
+              image.setAttribute('height', 1);
+            };
+            imgObj.src = event.target.result;
+          };
+          reader.readAsDataURL(this.files[0]);
+        }
+      });
+
+      let activeController = null;
+      let offset = new THREE.Vector3();
+
+      function onGripDown(evt) {
+        activeController = evt.target;
+      }
+
+      function onGripUp() {
+        activeController = null;
+      }
+
+      const controllers = document.querySelectorAll('[oculus-touch-controls]');
+      controllers.forEach(ctrl => {
+        ctrl.addEventListener('gripdown', onGripDown);
+        ctrl.addEventListener('gripup', onGripUp);
+      });
+
+      // Основной цикл обновления
+      function tick() {
+        if (activeController) {
+          // Получаем позицию и поворот контроллера в мировом пространстве
+          const controllerMatrix = activeController.object3D.matrixWorld;
+          const position = new THREE.Vector3();
+          const quaternion = new THREE.Quaternion();
+          const scale = new THREE.Vector3();
+          
+          controllerMatrix.decompose(position, quaternion, scale);
+          
+          // Применяем к якорю
+          anchor.object3D.position.copy(position);
+          anchor.object3D.quaternion.copy(quaternion);
+        }
+        requestAnimationFrame(tick);
+      }
+      tick();
+
+      // Фикс для режима Passthrough в Quest
+      const scene = document.querySelector('a-scene');
+      scene.addEventListener('enter-vr', () => {
+        if (scene.is('ar-mode')) {
+          // В AR режиме Quest делает фон прозрачным автоматически
+          console.log("Entered AR / Passthrough mode");
+        }
+      });
+    </script>
+  </body>
+</html>
